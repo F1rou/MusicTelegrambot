@@ -118,12 +118,21 @@ DONATE_TEXT = "⭐ <b>Поддержать проект</b>\n\nВыбери, н�
 def main_menu_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📖 Как пользоваться", callback_data="howto")],
+        [InlineKeyboardButton(text="➕ Как добавить трек на площадки", callback_data="add_track")],
         [InlineKeyboardButton(text="🆘 Помощь", callback_data="help")],
         [InlineKeyboardButton(text="⭐ Поддержать", callback_data="donate")],
     ])
 
-def back_kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="◀️ Назад", callback_data="back")]])
+def back_kb(callback_data: str = "back") -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="◀️ Назад", callback_data=callback_data)]])
+
+
+def add_platforms_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Spotify", callback_data="add_spotify")],
+        [InlineKeyboardButton(text="Яндекс Музыка", callback_data="add_yandex")],
+        [InlineKeyboardButton(text="◀️ Назад", callback_data="back")],
+    ])
 
 def donate_kb() -> InlineKeyboardMarkup:
     rows = []
@@ -325,6 +334,48 @@ async def cmd_broadcast(message: types.Message, command: CommandObject):
         except Exception:
             pass
     await message.answer(f"✅ Рассылка завершена. Доставлено: {success}/{len(users)}")
+
+@dp.callback_query(F.data == "add_track")
+async def cb_add_track(callback: CallbackQuery):
+    await callback.message.edit_text(
+        "Выбери площадку, для которой нужна инструкция:",
+        reply_markup=add_platforms_kb(),
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "add_spotify")
+async def cb_add_spotify(callback: CallbackQuery):
+    text = (
+        "🎧 <b>Как добавить трек в Spotify</b>\n\n"
+        "1. На компьютере и телефоне открой настройки Spotify, найди раздел локальных файлов и включи их отображение.\n"
+        "2. На компьютере укажи папку с аудиофайлами как источник. При необходимости перезапусти приложение.\n"
+        "3. Добавь треки в плейлист как обычные треки.\n"
+        "4. Чтобы слушать их на смартфоне, подключи компьютер и телефон к одной сети Wi-Fi. Открой плейлист на телефоне и скачай его. Локальные файлы должны быть включены в настройках приложения."
+    )
+    await callback.message.edit_text(
+        text,
+        parse_mode="HTML",
+        reply_markup=back_kb("add_track"),
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "add_yandex")
+async def cb_add_yandex(callback: CallbackQuery):
+    text = (
+        "🎵 <b>Как добавить трек в Яндекс Музыку</b>\n\n"
+        "<b>Для личного прослушивания на компьютере и смартфоне:</b>\n\n"
+        "Через сайт или приложение на компьютере открой «Коллекция» → «Мои плейлисты», "
+        "создай новый плейлист или открой существующий и нажми «Загрузить трек»."
+    )
+    await callback.message.edit_text(
+        text,
+        parse_mode="HTML",
+        reply_markup=back_kb("add_track"),
+    )
+    await callback.answer()
+
 
 @dp.callback_query(F.data == "howto")
 async def cb_howto(callback: CallbackQuery):
