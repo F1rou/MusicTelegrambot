@@ -725,7 +725,15 @@ async def handle_link(message: types.Message):
             if os.path.exists(file_path):
                 os.remove(file_path)
     else:
-        await status_msg.edit_text("❌ Не удалось скачать трек.\nПроверь, что ссылка прямая (на трек, а не на профиль/плейлист).")
+        if "open.spotify.com" in url:
+            await status_msg.edit_text(
+                "⚠️ Этот трек пока не удалось скачать. Попробуй отправить другой трек."
+            )
+        else:
+            await status_msg.edit_text(
+                "❌ Не удалось скачать трек.\n"
+                "Проверь, что ссылка прямая (на трек, а не на профиль/плейлист)."
+            )
 
 # --- 10. ЗАПУСК ---
 async def main():
