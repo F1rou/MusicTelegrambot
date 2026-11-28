@@ -1,5 +1,7 @@
 import asyncio
 import os
+import time
+import sqlite3
 import yt_dlp
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command, CommandObject
@@ -9,9 +11,9 @@ from aiogram.types import (
 )
 
 # --- 1. КОНФИГУРАЦИЯ ---
-# Токен берется из переменных окружения (Environment) на сервере
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
-DONATION_OPTIONS = [10, 25, 50, 100, 250]  # Варианты сумм для поддержки (в звёздах)
+ADMIN_ID = int(os.environ.get("ADMIN_ID", 0)) # Берем ID админа из переменных среды
+DONATION_OPTIONS = [10, 25, 50, 100, 250]
 
 DOWNLOAD_DIR = "downloads"
 os.makedirs(DOWNLOAD_DIR, exist_ok=True)
@@ -19,7 +21,63 @@ os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-# --- ТЕКСТЫ ---
+# Переменная для защиты от спама (в оперативной памяти)
+user_cooldowns = {}
+
+# --- 2. БАЗА ДАННЫХ (SQLite) ---
+def init_db():
+    conn = sqlite3.connect("bot_database.db")
+    cursor = conn.cursor()
+    cursor.execute("""CREATE TABLE IF NOT EXISTS users (
+        user_id INTEGER PRIMARY KEY,
+        first_name TEXT,
+        username TEXT,
+        join_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS downloads (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER,
+        timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )""")
+    conn.commit()
+    conn.close()
+
+def add_user(user_id, first_name, username):
+    conn = sqlite3.connect("bot_database.db")
+    cursor = conn.cursor()
+    cursor.execute("INSERT OR IGNORE INTO users (user_id, first_name, username) VALUES (?, ?, ?)", (user_id, first_name, username))
+    conn.commit()
+    conn.close()
+
+def add_download(user_id):
+    conn = sqlite3.connect("bot_database.db")
+    cursor = conn.cursor()
+    cursor.execute("INSERT INTO downloads (user_id) VALUES (?)", (user_id,))
+    conn.commit()
+    conn.close()
+
+def get_stats():
+    conn = sqlite3.connect("bot_database.db")
+    cursor = conn.cursor()
+    cursor.execute("SELECT COUNT(*) FROM users")
+    users_count = cursor.fetchone()[0]
+    cursor.execute("SELECT COUNT(*) FROM downloads")
+    downloads_count = cursor.fetchone()[0]
+    conn.close()
+    return users_count, downloads_count
+
+def get_all_users():
+    conn = sqlite3.connect("bot_database.db")
+    cursor = conn.cursor()
+    cursor.execute("SELECT user_id FROM users")
+    users = [row[0] for row in cursor.fetchall()]
+    conn.close()
+    return users
+
+# Инициализируем БД при запуске
+init_db()
+
+# --- 3. ТЕКСТЫ И КЛАВИАТУРЫ ---
 START_TEXT = (
     "Привет! Я учебный бот-загрузчик. 🎧\n\n"
     "Пришли мне ссылку на трек из <b>Яндекс.Музыки</b> или <b>SoundCloud</b>, "
@@ -30,34 +88,27 @@ HOWTO_TEXT = (
     "📖 <b>Как пользоваться</b>\n\n"
     "1️⃣ Найди трек в <b>SoundCloud</b> или <b>Яндекс.Музыке</b>.\n"
     "2️⃣ Скопируй <b>прямую ссылку</b> на трек.\n"
-    "   • SoundCloud: <code>https://soundcloud.com/исполнитель/трек</code>\n"
-    "   • Яндекс.Музыка: <code>https://music.yandex.ru/album/.../track/...</code>\n"
     "3️⃣ Пришли ссылку сюда — бот начнёт качать и покажет прогресс.\n"
     "4️⃣ Готово! Получишь MP3 прямо в чат. 🎵\n\n"
     "⚠️ <b>Важно:</b>\n"
-    "• Ссылка должна быть именно на трек, а не на профиль или плейлист.\n"
-    "• Файлы больше 50 МБ Telegram-боты отправить не могут.\n\n"
-    "🚨 <b>Если трек скачался на 15 секунд</b> — это значит, что Яндекс.Музыка "
-    "не узнала бота (протухли cookies). В этом случае <b>нажми кнопку "
-    "«🆘 Помощь»</b> в главном меню и напиши создателю бота."
+    "• Ссылка должна быть именно на трек.\n"
+    "• Файлы больше 50 МБ не отправляются.\n"
+    "• Нельзя качать чаще, чем раз в 30 секунд.\n\n"
+    "🚨 <b>Если трек скачался на 15 секунд</b> — протухли cookies Яндекса. "
+    "Нажми «🆘 Помощь» и напиши создателю."
 )
 
 HELP_TEXT = (
     "🆘 <b>Помощь</b>\n\n"
-    "Если бот не работает, что-то сломалось или трек скачивается не полностью — "
-    "обращайтесь к создателю бота.\n\n"
+    "Если бот не работает или трек скачивается не полностью — "
+    "обращайтесь к создателю.\n\n"
     "👤 Автор: @psycholuv\n"
     "💬 Написать: <a href=\"https://t.me/psycholuv\">t.me/psycholuv</a>\n\n"
-    "Опиши проблему и, если можешь, приложи скриншот ошибки — так будет быстрее. 🙌"
+    "Опиши проблему и приложи скриншот — так будет быстрее. 🙌"
 )
 
-DONATE_TEXT = (
-    "⭐ <b>Поддержать проект</b>\n\n"
-    "Выбери, на сколько звёзд ты хочешь поддержать бота. "
-    "Спасибо! 🙏"
-)
+DONATE_TEXT = "⭐ <b>Поддержать проект</b>\n\nВыбери, на сколько звёзд хочешь поддержать бота. Спасибо! 🙏"
 
-# --- КЛАВИАТУРЫ ---
 def main_menu_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📖 Как пользоваться", callback_data="howto")],
@@ -66,18 +117,13 @@ def main_menu_kb() -> InlineKeyboardMarkup:
     ])
 
 def back_kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="◀️ Назад", callback_data="back")],
-    ])
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="◀️ Назад", callback_data="back")]])
 
 def donate_kb() -> InlineKeyboardMarkup:
     rows = []
     row = []
     for amount in DONATION_OPTIONS:
-        row.append(InlineKeyboardButton(
-            text=f"⭐ {amount}",
-            callback_data=f"donate_{amount}",
-        ))
+        row.append(InlineKeyboardButton(text=f"⭐ {amount}", callback_data=f"donate_{amount}"))
         if len(row) == 2:
             rows.append(row)
             row = []
@@ -86,41 +132,34 @@ def donate_kb() -> InlineKeyboardMarkup:
     rows.append([InlineKeyboardButton(text="◀️ Назад", callback_data="back")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
-# --- 2. НАСТРОЙКИ yt-dlp ---
+# --- 4. НАСТРОЙКИ yt-dlp ---
 YDL_OPTS = {
     'format': 'bestaudio/best',
-    'postprocessors': [{
-        'key': 'FFmpegExtractAudio',
-        'preferredcodec': 'mp3',
-        'preferredquality': '128', # Снижено до 128 kbps для экономии ресурсов
-    }],
+    'postprocessors': [{'key': 'FFmpegExtractAudio', 'preferredcodec': 'mp3', 'preferredquality': '128'}],
     'outtmpl': os.path.join(DOWNLOAD_DIR, '%(title)s.%(ext)s'),
     'quiet': True,
     'noplaylist': True,
     'cookiefile': 'yandex_cookies.txt',
 }
 
-# --- 3. ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ---
+# --- 5. ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ---
 def _make_bar(pct: float, width: int = 15) -> str:
     filled = int(width * pct / 100)
     return "█" * filled + "░" * (width - filled)
 
 def _fmt_size(b) -> str:
-    if not b:
-        return "0 B"
+    if not b: return "0 B"
     for unit in ("B", "KB", "MB", "GB"):
-        if b < 1024:
-            return f"{b:.1f} {unit}"
+        if b < 1024: return f"{b:.1f} {unit}"
         b /= 1024
     return f"{b:.1f} TB"
 
 def _fmt_eta(sec) -> str:
-    if not sec:
-        return "--:--"
+    if not sec: return "--:--"
     m, s = divmod(int(sec), 60)
     return f"{m:02d}:{s:02d}"
 
-# --- 4. СКАЧИВАНИЕ С ПРОГРЕССОМ ---
+# --- 6. СКАЧИВАНИЕ С ПРОГРЕССОМ ---
 async def download_audio_with_progress(url: str, status_msg: types.Message) -> str | None:
     state = {'status': 'starting', 'downloaded': 0, 'total': 0, 'speed': 0, 'eta': 0}
 
@@ -182,14 +221,86 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> s
         except asyncio.CancelledError:
             pass
 
-# --- 5. ОБРАБОТЧИКИ БОТА ---
+# --- 7. ФОНОВАЯ ОЧИСТКА ---
+async def cleanup_loop():
+    """Раз в час удаляет файлы из папки downloads, которые старше 1 часа."""
+    while True:
+        await asyncio.sleep(3600) # Ждем 1 час
+        try:
+            now = time.time()
+            for filename in os.listdir(DOWNLOAD_DIR):
+                filepath = os.path.join(DOWNLOAD_DIR, filename)
+                if os.path.isfile(filepath):
+                    # Если файл создан больше часа назад
+                    if now - os.path.getmtime(filepath) > 3600:
+                        os.remove(filepath)
+                        print(f"Удален старый файл: {filename}")
+        except Exception as e:
+            print(f"Ошибка при очистке: {e}")
+
+# --- 8. ОБРАБОТЧИКИ БОТА ---
+
 @dp.message(Command("start"))
 async def start(message: types.Message, command: CommandObject):
+    # Регистрируем пользователя в БД
+    add_user(message.from_user.id, message.from_user.first_name, message.from_user.username)
+    
     if command.args == "back":
         await message.answer("Главное меню:", reply_markup=main_menu_kb())
     else:
         await message.answer(START_TEXT, parse_mode="HTML", reply_markup=main_menu_kb())
 
+@dp.message(Command("howto"))
+async def cmd_howto(message: types.Message):
+    await message.answer(HOWTO_TEXT, parse_mode="HTML", reply_markup=back_kb())
+
+@dp.message(Command("help"))
+async def cmd_help(message: types.Message):
+    await message.answer(HELP_TEXT, parse_mode="HTML", reply_markup=back_kb())
+
+@dp.message(Command("donate"))
+async def cmd_donate(message: types.Message):
+    await message.answer(DONATE_TEXT, parse_mode="HTML", reply_markup=donate_kb())
+
+# --- АДМИН-ПАНЕЛЬ ---
+@dp.message(Command("stats"))
+async def cmd_stats(message: types.Message):
+    if message.from_user.id != ADMIN_ID:
+        return # Игнорируем, если это не админ
+    users_count, downloads_count = get_stats()
+    await message.answer(
+        f"📊 <b>Статистика бота</b>\n\n"
+        f"👥 Пользователей: <b>{users_count}</b>\n"
+        f"🎵 Скачано треков: <b>{downloads_count}</b>",
+        parse_mode="HTML"
+    )
+
+@dp.message(Command("broadcast"))
+async def cmd_broadcast(message: types.Message, command: CommandObject):
+    if message.from_user.id != ADMIN_ID:
+        return
+    
+    if not command.args:
+        await message.answer("⚠️ Использование: <code>/broadcast Текст сообщения</code>", parse_mode="HTML")
+        return
+    
+    text_to_send = command.args
+    users = get_all_users()
+    success = 0
+    
+    await message.answer(f"🚀 Начинаю рассылку для {len(users)} пользователей...")
+    
+    for user_id in users:
+        try:
+            await bot.send_message(user_id, text_to_send, parse_mode="HTML")
+            success += 1
+            await asyncio.sleep(0.05) # Защита от блокировки Telegram за спам
+        except Exception:
+            pass # Игнорируем, если пользователь заблокировал бота
+            
+    await message.answer(f"✅ Рассылка завершена. Доставлено: {success}/{len(users)}")
+
+# --- INLINE КНОПКИ ---
 @dp.callback_query(F.data == "howto")
 async def cb_howto(callback: CallbackQuery):
     try:
@@ -232,11 +343,7 @@ async def cb_donate_amount(callback: CallbackQuery):
         prices=[LabeledPrice(label="Поддержка", amount=amount)],
         start_parameter="support",
     )
-    
-    await callback.message.answer(
-        "Передумали? Вернитесь в главное меню:",
-        reply_markup=back_kb()
-    )
+    await callback.message.answer("Передумали? Вернитесь в главное меню:", reply_markup=back_kb())
     await callback.answer()
 
 @dp.callback_query(F.data == "back")
@@ -255,20 +362,35 @@ async def process_pre_checkout(query: PreCheckoutQuery):
 async def process_successful_payment(message: types.Message):
     amount = message.successful_payment.total_amount
     await message.answer(
-        f"🙏 <b>Спасибо за поддержку!</b>\n\n"
-        f"Ты отправил {amount} ⭐️ — это очень помогает развивать бота. "
-        f"Если хочешь ещё что-то добавить или улучшить, пиши @psycholuv.",
+        f"🙏 <b>Спасибо за поддержку!</b>\n\nТы отправил {amount} ⭐️. Пиши @psycholuv, если есть идеи!",
         parse_mode="HTML",
     )
 
+# --- ГЛАВНЫЙ ОБРАБОТЧИК ССЫЛОК (С АНТИ-СПАМОМ) ---
 @dp.message(F.text.startswith("http"))
 async def handle_link(message: types.Message):
+    user_id = message.from_user.id
+    current_time = time.time()
+
+    # ПРОВЕРКА КУЛДАУНА (30 секунд)
+    if user_id in user_cooldowns:
+        time_passed = current_time - user_cooldowns[user_id]
+        if time_passed < 30:
+            wait_time = int(30 - time_passed)
+            await message.answer(f"⏳ Не так быстро! Подожди ещё {wait_time} сек.")
+            return
+
     url = message.text.strip()
     status_msg = await message.answer("⏳ Начинаю скачивание...")
 
     file_path = await download_audio_with_progress(url, status_msg)
 
     if file_path and os.path.exists(file_path):
+        # Обновляем кулдаун только при успешном старте
+        user_cooldowns[user_id] = time.time()
+        # Записываем в статистику
+        add_download(user_id)
+        
         size = os.path.getsize(file_path)
         if size > 50 * 1024 * 1024:
             await status_msg.edit_text("❌ Файл больше 50 МБ, Telegram-боты такое не отправляют.")
@@ -284,12 +406,13 @@ async def handle_link(message: types.Message):
                 os.remove(file_path)
     else:
         await status_msg.edit_text(
-            "❌ Не удалось скачать трек.\n"
-            "Проверь, что ссылка прямая (на трек, а не на профиль/плейлист)."
+            "❌ Не удалось скачать трек.\nПроверь, что ссылка прямая (на трек, а не на профиль/плейлист)."
         )
 
-# --- 6. ЗАПУСК ---
+# --- 9. ЗАПУСК ---
 async def main():
+    # Запускаем фоновую очистку
+    asyncio.create_task(cleanup_loop())
     print("Бот запущен...")
     await dp.start_polling(bot)
 
