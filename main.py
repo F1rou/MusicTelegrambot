@@ -246,7 +246,12 @@ def donate_kb() -> InlineKeyboardMarkup:
 # --- 4. НАСТРОЙКИ yt-dlp (СТАБИЛЬНЫЕ) ---
 YDL_OPTS = {
     'format': 'bestaudio/best',
-    'postprocessors': [{'key': 'FFmpegExtractAudio', 'preferredcodec': 'mp3', 'preferredquality': '128'}],
+    'postprocessors': [
+        {'key': 'FFmpegExtractAudio', 'preferredcodec': 'mp3', 'preferredquality': '128'},
+        {'key': 'FFmpegMetadata'},
+        {'key': 'EmbedThumbnail'},
+    ],
+    'writethumbnail': True,
     'outtmpl': os.path.join(DOWNLOAD_DIR, '%(title)s.%(ext)s'),
     'quiet': True,
     'noplaylist': True,
