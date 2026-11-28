@@ -291,15 +291,15 @@ def get_spotify_query(url: str) -> str | None:
 
 # --- 7. СКАЧИВАНИЕ С ПРОГРЕССОМ ---
 async def download_audio_with_progress(url: str, status_msg: types.Message) -> str | None:
-    # Если ссылка на Spotify, преобразуем её в поисковый запрос для YouTube
+    # Spotify provides metadata; locate playable audio on YouTube, with SoundCloud fallback.
+    spotify_query = None
     if "open.spotify.com" in url:
-        query = get_spotify_query(url)
-        if not query:
+        spotify_query = get_spotify_query(url)
+        if not spotify_query:
             await status_msg.edit_text("❌ Не удалось получить информацию о треке из Spotify. Проверь, что бот настроен (ключи API).")
             return None
-        # Используем yt-dlp для поиска по запросу (ytsearch1: ищет первый результат)
-        url = f"ytsearch1:{query}"
-        await status_msg.edit_text("🔍 Трек найден в Spotify. Ищу на YouTube...")
+        url = f"ytsearch1:{spotify_query}"
+        await status_msg.edit_text("🔍 Трек найден в Spotify. Ищу аудио...")
 
     state = {'status': 'starting', 'downloaded': 0, 'total': 0, 'speed': 0, 'eta': 0}
 
@@ -334,6 +334,8 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> s
                     )
                 else:
                     text = f"⏳ Скачано: {_fmt_size(state['downloaded'])}"
+            elif state['status'] == 'fallback':
+                text = "🔎 YouTube отказал серверу. Ищу трек в SoundCloud..."
             elif state['status'] == 'converting':
                 text = "🔄 Скачано. Конвертирую в MP3..."
             else:
@@ -356,6 +358,22 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> s
             mp3_path = os.path.splitext(original_filename)[0] + ".mp3"
             return mp3_path if os.path.exists(mp3_path) else None
     except Exception as e:
+        # YouTube often returns 403 to datacenter IPs. For Spotify links, try
+        # the same artist/title on SoundCloud before giving up.
+        if spotify_query and "403" in str(e):
+            print(f"YouTube вернул 403, пробую SoundCloud: {e!r}", flush=True)
+            state['status'] = 'fallback'
+            try:
+                fallback_url = f"scsearch1:{spotify_query}"
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    info = await asyncio.to_thread(ydl.extract_info, fallback_url, download=True)
+                    original_filename = ydl.prepare_filename(info)
+                    mp3_path = os.path.splitext(original_filename)[0] + ".mp3"
+                    if os.path.exists(mp3_path):
+                        return mp3_path
+            except Exception as fallback_error:
+                print(f"Ошибка поиска/скачивания в SoundCloud ({type(fallback_error).__name__}): {fallback_error!r}", flush=True)
+                traceback.print_exc()
         print(f"Ошибка скачивания ({type(e).__name__}): {e!r}", flush=True)
         traceback.print_exc()
         return None
