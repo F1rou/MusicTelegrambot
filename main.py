@@ -3,6 +3,8 @@ import os
 import time
 import sqlite3
 import yt_dlp
+import spotipy
+from spotipy.oauth2 import SpotifyClientCredentials
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command, CommandObject
 from aiogram.types import (
@@ -12,16 +14,26 @@ from aiogram.types import (
 
 # --- 1. КОНФИГУРАЦИЯ ---
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
-ADMIN_ID = int(os.environ.get("ADMIN_ID", 0)) # Берем ID админа из переменных среды
-DONATION_OPTIONS = [10, 25, 50, 100, 250]
+ADMIN_ID = int(os.environ.get("ADMIN_ID", 0))
+SPOTIFY_CLIENT_ID = os.environ.get("SPOTIFY_CLIENT_ID")
+SPOTIFY_CLIENT_SECRET = os.environ.get("SPOTIFY_CLIENT_SECRET")
 
+DONATION_OPTIONS = [10, 25, 50, 100, 250]
 DOWNLOAD_DIR = "downloads"
 os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-# Переменная для защиты от спама
+# Инициализация Spotify (если ключи есть)
+spotify = None
+if SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET:
+    try:
+        auth_manager = SpotifyClientCredentials(client_id=SPOTIFY_CLIENT_ID, client_secret=SPOTIFY_CLIENT_SECRET)
+        spotify = spotipy.Spotify(auth_manager=auth_manager)
+    except Exception as e:
+        print(f"Не удалось инициализировать Spotify: {e}")
+
 user_cooldowns = {}
 
 # --- 2. БАЗА ДАННЫХ (SQLite) ---
@@ -29,15 +41,10 @@ def init_db():
     conn = sqlite3.connect("bot_database.db")
     cursor = conn.cursor()
     cursor.execute("""CREATE TABLE IF NOT EXISTS users (
-        user_id INTEGER PRIMARY KEY,
-        first_name TEXT,
-        username TEXT,
-        join_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        user_id INTEGER PRIMARY KEY, first_name TEXT, username TEXT, join_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )""")
     cursor.execute("""CREATE TABLE IF NOT EXISTS downloads (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER,
-        timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )""")
     conn.commit()
     conn.close()
@@ -79,13 +86,13 @@ init_db()
 # --- 3. ТЕКСТЫ И КЛАВИАТУРЫ ---
 START_TEXT = (
     "Привет! Я учебный бот-загрузчик. 🎧\n\n"
-    "Пришли мне ссылку на трек из <b>Яндекс.Музыки</b> или <b>SoundCloud</b>, "
+    "Пришли мне ссылку на трек из <b>Яндекс.Музыки</b>, <b>SoundCloud</b> или <b>Spotify</b>, "
     "и я скачаю его в MP3."
 )
 
 HOWTO_TEXT = (
     "📖 <b>Как пользоваться</b>\n\n"
-    "1️⃣ Найди трек в <b>SoundCloud</b> или <b>Яндекс.Музыке</b>.\n"
+    "1️⃣ Найди трек в <b>Яндекс.Музыке</b>, <b>SoundCloud</b> или <b>Spotify</b>.\n"
     "2️⃣ Скопируй <b>прямую ссылку</b> на трек.\n"
     "3️⃣ Пришли ссылку сюда — бот начнёт качать и покажет прогресс.\n"
     "4️⃣ Готово! Получишь MP3 прямо в чат. 🎵\n\n"
@@ -131,7 +138,7 @@ def donate_kb() -> InlineKeyboardMarkup:
     rows.append([InlineKeyboardButton(text="◀️ Назад", callback_data="back")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
-# --- 4. НАСТРОЙКИ yt-dlp ---
+# --- 4. НАСТРОЙКИ yt-dlp (СТАБИЛЬНЫЕ) ---
 YDL_OPTS = {
     'format': 'bestaudio/best',
     'postprocessors': [{'key': 'FFmpegExtractAudio', 'preferredcodec': 'mp3', 'preferredquality': '128'}],
@@ -139,16 +146,10 @@ YDL_OPTS = {
     'quiet': True,
     'noplaylist': True,
     'cookiefile': 'yandex_cookies.txt',
-    
-    # --- ФИКСЫ ДЛЯ SOUNDCLOUD ---
     'no_part': True,
-    'no_mtime': True,
-    'retries': 'infinite',
-    'fragment_retries': 'infinite',
-    'skip_unavailable_fragments': True,
-    'concurrent_fragment_downloads': 3,    # Скачивать 3 фрагмента одновременно
-    'hls_use_mpegts': True,                # Обход ошибки индекса
-    'hls_prefer_native': True,             # Использовать нативный HLS
+    'retries': 5,
+    'fragment_retries': 5,
+    'socket_timeout': 30,
 }
 
 # --- 5. ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ---
@@ -168,8 +169,35 @@ def _fmt_eta(sec) -> str:
     m, s = divmod(int(sec), 60)
     return f"{m:02d}:{s:02d}"
 
-# --- 6. СКАЧИВАНИЕ С ПРОГРЕССОМ ---
+# --- 6. ПОИСК НА YOUTUBE ПО МЕТАДАННЫМ SPOTIFY ---
+def get_spotify_query(url: str) -> str | None:
+    """Получает ссылку Spotify и возвращает поисковый запрос для YouTube."""
+    if not spotify:
+        print("Spotify не инициализирован (нет ключей).")
+        return None
+    try:
+        track = spotify.track(url)
+        artist = track['artists'][0]['name']
+        title = track['name']
+        query = f"{artist} - {title} audio"
+        print(f"Spotify запрос: {query}")
+        return query
+    except Exception as e:
+        print(f"Ошибка получения данных из Spotify: {e}")
+        return None
+
+# --- 7. СКАЧИВАНИЕ С ПРОГРЕССОМ ---
 async def download_audio_with_progress(url: str, status_msg: types.Message) -> str | None:
+    # Если ссылка на Spotify, преобразуем её в поисковый запрос для YouTube
+    if "open.spotify.com" in url:
+        query = get_spotify_query(url)
+        if not query:
+            await status_msg.edit_text("❌ Не удалось получить информацию о треке из Spotify. Проверь, что бот настроен (ключи API).")
+            return None
+        # Используем yt-dlp для поиска по запросу (ytsearch1: ищет первый результат)
+        url = f"ytsearch1:{query}"
+        await status_msg.edit_text("🔍 Трек найден в Spotify. Ищу на YouTube...")
+
     state = {'status': 'starting', 'downloaded': 0, 'total': 0, 'speed': 0, 'eta': 0}
 
     def progress_hook(d):
@@ -209,7 +237,6 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> s
                     await status_msg.edit_text(text)
                     last_text = text
                 except Exception as e:
-                    # Защита от падения, если Telegram не принимает обновление
                     print(f"Не удалось обновить прогресс: {e}")
                     pass
 
@@ -232,7 +259,7 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> s
         except asyncio.CancelledError:
             pass
 
-# --- 7. ФОНОВАЯ ОЧИСТКА ---
+# --- 8. ФОНОВАЯ ОЧИСТКА ---
 async def cleanup_loop():
     while True:
         await asyncio.sleep(3600)
@@ -247,7 +274,7 @@ async def cleanup_loop():
         except Exception as e:
             print(f"Ошибка при очистке: {e}")
 
-# --- 8. ОБРАБОТЧИКИ БОТА ---
+# --- 9. ОБРАБОТЧИКИ БОТА ---
 
 @dp.message(Command("start"))
 async def start(message: types.Message, command: CommandObject):
@@ -269,11 +296,9 @@ async def cmd_help(message: types.Message):
 async def cmd_donate(message: types.Message):
     await message.answer(DONATE_TEXT, parse_mode="HTML", reply_markup=donate_kb())
 
-# --- АДМИН-ПАНЕЛЬ ---
 @dp.message(Command("stats"))
 async def cmd_stats(message: types.Message):
-    if message.from_user.id != ADMIN_ID:
-        return
+    if message.from_user.id != ADMIN_ID: return
     users_count, downloads_count = get_stats()
     await message.answer(
         f"📊 <b>Статистика бота</b>\n\n"
@@ -284,16 +309,13 @@ async def cmd_stats(message: types.Message):
 
 @dp.message(Command("broadcast"))
 async def cmd_broadcast(message: types.Message, command: CommandObject):
-    if message.from_user.id != ADMIN_ID:
-        return
+    if message.from_user.id != ADMIN_ID: return
     if not command.args:
         await message.answer("⚠️ Использование: <code>/broadcast Текст сообщения</code>", parse_mode="HTML")
         return
-    
     text_to_send = command.args
     users = get_all_users()
     success = 0
-    
     await message.answer(f"🚀 Начинаю рассылку для {len(users)} пользователей...")
     for user_id in users:
         try:
@@ -304,7 +326,6 @@ async def cmd_broadcast(message: types.Message, command: CommandObject):
             pass
     await message.answer(f"✅ Рассылка завершена. Доставлено: {success}/{len(users)}")
 
-# --- INLINE КНОПКИ ---
 @dp.callback_query(F.data == "howto")
 async def cb_howto(callback: CallbackQuery):
     try:
@@ -336,16 +357,10 @@ async def cb_donate_amount(callback: CallbackQuery):
     except (IndexError, ValueError):
         await callback.answer("Некорректная сумма", show_alert=True)
         return
-
     await bot.send_invoice(
-        chat_id=callback.message.chat.id,
-        title="Поддержка бота",
-        description=f"Спасибо за поддержку! {amount} ⭐️",
-        payload=f"donate:{amount}:{callback.from_user.id}",
-        provider_token="",
-        currency="XTR",
-        prices=[LabeledPrice(label="Поддержка", amount=amount)],
-        start_parameter="support",
+        chat_id=callback.message.chat.id, title="Поддержка бота", description=f"Спасибо за поддержку! {amount} ⭐️",
+        payload=f"donate:{amount}:{callback.from_user.id}", provider_token="", currency="XTR",
+        prices=[LabeledPrice(label="Поддержка", amount=amount)], start_parameter="support",
     )
     await callback.message.answer("Передумали? Вернитесь в главное меню:", reply_markup=back_kb())
     await callback.answer()
@@ -365,12 +380,8 @@ async def process_pre_checkout(query: PreCheckoutQuery):
 @dp.message(F.successful_payment)
 async def process_successful_payment(message: types.Message):
     amount = message.successful_payment.total_amount
-    await message.answer(
-        f"🙏 <b>Спасибо за поддержку!</b>\n\nТы отправил {amount} ⭐️. Пиши @psycholuv, если есть идеи!",
-        parse_mode="HTML",
-    )
+    await message.answer(f"🙏 <b>Спасибо за поддержку!</b>\n\nТы отправил {amount} ⭐️. Пиши @psycholuv, если есть идеи!", parse_mode="HTML")
 
-# --- ГЛАВНЫЙ ОБРАБОТЧИК ССЫЛОК (С АНТИ-СПАМОМ) ---
 @dp.message(F.text.startswith("http"))
 async def handle_link(message: types.Message):
     user_id = message.from_user.id
@@ -384,14 +395,12 @@ async def handle_link(message: types.Message):
             return
 
     url = message.text.strip()
-    status_msg = await message.answer("⏳ Начинаю скачивание...")
-
+    status_msg = await message.answer("⏳ Начинаю обработку...")
     file_path = await download_audio_with_progress(url, status_msg)
 
     if file_path and os.path.exists(file_path):
         user_cooldowns[user_id] = time.time()
         add_download(user_id)
-        
         size = os.path.getsize(file_path)
         if size > 50 * 1024 * 1024:
             await status_msg.edit_text("❌ Файл больше 50 МБ, Telegram-боты такое не отправляют.")
@@ -406,14 +415,16 @@ async def handle_link(message: types.Message):
             if os.path.exists(file_path):
                 os.remove(file_path)
     else:
-        await status_msg.edit_text(
-            "❌ Не удалось скачать трек.\nПроверь, что ссылка прямая (на трек, а не на профиль/плейлист)."
-        )
+        await status_msg.edit_text("❌ Не удалось скачать трек.\nПроверь, что ссылка прямая (на трек, а не на профиль/плейлист).")
 
-# --- 9. ЗАПУСК ---
+# --- 10. ЗАПУСК ---
 async def main():
     asyncio.create_task(cleanup_loop())
     print("Бот запущен...")
+    if spotify:
+        print("Spotify API подключен.")
+    else:
+        print("ВНИМАНИЕ: Spotify API не настроен (нет ключей). Ссылки Spotify работать не будут.")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
