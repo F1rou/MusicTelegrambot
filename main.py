@@ -305,6 +305,21 @@ async def cmd_help(message: types.Message):
 async def cmd_donate(message: types.Message):
     await message.answer(DONATE_TEXT, parse_mode="HTML", reply_markup=donate_kb())
 
+@dp.message(Command("emojiid"))
+async def cmd_emojiid(message: types.Message):
+    target = message.reply_to_message or message
+    entities = target.entities or []
+    emoji_ids = [
+        entity.custom_emoji_id
+        for entity in entities
+        if getattr(entity.type, "value", entity.type) == "custom_emoji"
+    ]
+    if not emoji_ids:
+        await message.answer("Ответь командой /emojiid на сообщение с пользовательской эмодзи.")
+        return
+    await message.answer("ID эмодзи:\\n" + "\\n".join(emoji_ids))
+
+
 @dp.message(Command("stats"))
 async def cmd_stats(message: types.Message):
     if message.from_user.id != ADMIN_ID: return
