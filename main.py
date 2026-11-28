@@ -155,6 +155,11 @@ def add_platforms_kb() -> InlineKeyboardMarkup:
             callback_data="add_yandex",
             icon_custom_emoji_id="5069284886548841452",
         )],
+        [InlineKeyboardButton(
+            text="SoundCloud",
+            callback_data="add_soundcloud",
+            icon_custom_emoji_id="5069276992398951303",
+        )],
         [InlineKeyboardButton(text="◀️ Назад", callback_data="back")],
     ])
 
@@ -405,13 +410,31 @@ async def cb_add_spotify(callback: CallbackQuery):
     await callback.answer()
 
 
+@dp.callback_query(F.data == "add_soundcloud")
+async def cb_add_soundcloud(callback: CallbackQuery):
+    text = (
+        "☁️ <b>Как добавить трек в SoundCloud</b>\\n\\n"
+        "<b>1.</b> Выбери аудиофайл на устройстве.\\n\\n"
+        "<b>2.</b> Укажи название трека. При желании добавь теги или описание.\\n\\n"
+        "<b>3.</b> Выбери доступ «Private» (приватный), чтобы трек не отображался в общем поиске и ленте.\\n\\n"
+        "<b>4.</b> Сохрани изменения — трек появится в твоём профиле или библиотеке."
+    )
+    await callback.message.edit_text(
+        text,
+        parse_mode="HTML",
+        reply_markup=back_kb("add_track"),
+    )
+    await callback.answer()
+
+
 @dp.callback_query(F.data == "add_yandex")
 async def cb_add_yandex(callback: CallbackQuery):
     text = (
-        "🎵 <b>Как добавить трек в Яндекс Музыку</b>\n\n"
-        "<b>Для личного прослушивания на компьютере и смартфоне:</b>\n\n"
-        "Через сайт или приложение на компьютере открой «Коллекция» → «Мои плейлисты», "
-        "создай новый плейлист или открой существующий и нажми «Загрузить трек»."
+        "🎵 <b>Как добавить трек в Яндекс Музыку</b>\\n\\n"
+        "<b>Для личного прослушивания на компьютере и смартфоне:</b>\\n\\n"
+        "<b>1.</b> Открой на компьютере сайт или приложение Яндекс Музыки и перейди в «Коллекция» → «Мои плейлисты».\\n\\n"
+        "<b>2.</b> Создай новый плейлист или открой существующий.\\n\\n"
+        "<b>3.</b> Нажми «Загрузить трек»."
     )
     await callback.message.edit_text(
         text,
