@@ -117,10 +117,26 @@ DONATE_TEXT = "⭐ <b>Поддержать проект</b>\n\nВыбери, н�
 
 def main_menu_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📖 Как пользоваться", callback_data="howto")],
-        [InlineKeyboardButton(text="➕ Как добавить трек на площадки", callback_data="add_track")],
-        [InlineKeyboardButton(text="🆘 Помощь", callback_data="help")],
-        [InlineKeyboardButton(text="⭐ Поддержать", callback_data="donate")],
+        [InlineKeyboardButton(
+            text="Как пользоваться",
+            callback_data="howto",
+            icon_custom_emoji_id="5334544901428229844",
+        )],
+        [InlineKeyboardButton(
+            text="Как добавить трек на площадки",
+            callback_data="add_track",
+            icon_custom_emoji_id="5467480195143310096",
+        )],
+        [InlineKeyboardButton(
+            text="Помощь",
+            callback_data="help",
+            icon_custom_emoji_id="5238025132177369293",
+        )],
+        [InlineKeyboardButton(
+            text="Поддержать",
+            callback_data="donate",
+            icon_custom_emoji_id="5199552030615558774",
+        )],
     ])
 
 def back_kb(callback_data: str = "back") -> InlineKeyboardMarkup:
