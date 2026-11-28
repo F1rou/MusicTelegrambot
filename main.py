@@ -367,9 +367,12 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> s
                 fallback_url = f"scsearch5:{spotify_query}"
                 with yt_dlp.YoutubeDL(opts) as ydl:
                     search_info = await asyncio.to_thread(
-                        ydl.extract_info, fallback_url, download=False
+                        ydl.extract_info, fallback_url, download=False, process=False
                     )
-                    candidates = search_info.get("entries") or [search_info]
+                    candidates = list(search_info.get("entries") or [])
+                    if not candidates:
+                        candidates = [search_info]
+                    print(f"SoundCloud search returned {len(candidates)} candidates.", flush=True)
                     for candidate in candidates:
                         if not candidate:
                             continue
@@ -378,7 +381,10 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> s
                             continue
                         try:
                             info = await asyncio.to_thread(
-                                ydl.extract_info, track_url, download=True
+                                ydl.extract_info,
+                                track_url,
+                                download=True,
+                                ie_key=candidate.get("ie_key"),
                             )
                             if not info:
                                 continue
