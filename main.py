@@ -317,7 +317,7 @@ async def cmd_emojiid(message: types.Message):
     if not emoji_ids:
         await message.answer("Ответь командой /emojiid на сообщение с пользовательской эмодзи.")
         return
-    await message.answer("ID эмодзи:\\n" + "\\n".join(emoji_ids))
+    await message.answer("ID эмодзи: " + ", ".join(emoji_ids))
 
 
 @dp.message(Command("stats"))
