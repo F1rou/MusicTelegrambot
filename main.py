@@ -251,7 +251,7 @@ YDL_OPTS = {
     'postprocessors': [
         {'key': 'FFmpegExtractAudio', 'preferredcodec': 'mp3', 'preferredquality': '128'},
         {'key': 'FFmpegMetadata'},
-        {'key': 'EmbedThumbnail'},
+        {'key': 'EmbedThumbnail', 'already_have_thumbnail': True},
     ],
     'writethumbnail': True,
     'outtmpl': os.path.join(DOWNLOAD_DIR, '%(title)s.%(ext)s'),
