@@ -644,15 +644,22 @@ async def process_successful_payment(message: types.Message):
 @dp.message(F.text.startswith("http"))
 async def handle_link(message: types.Message):
     user_id = message.from_user.id
-    if user_id != ADMIN_ID:
-        await message.answer("⛔ Скачивание сейчас доступно только владельцу бота.")
-        return
+    current_time = time.time()
+
+    if user_id != ADMIN_ID and user_id in user_cooldowns:
+        time_passed = current_time - user_cooldowns[user_id]
+        if time_passed < 30:
+            wait_time = int(30 - time_passed)
+            await message.answer(f"⏳ Не так быстро! Подожди ещё {wait_time} сек.")
+            return
 
     url = message.text.strip()
     status_msg = await message.answer("⏳ Начинаю обработку...")
     file_path = await download_audio_with_progress(url, status_msg)
 
     if file_path and os.path.exists(file_path):
+        if user_id != ADMIN_ID:
+            user_cooldowns[user_id] = time.time()
         add_download(user_id)
         size = os.path.getsize(file_path)
         if size > 50 * 1024 * 1024:
