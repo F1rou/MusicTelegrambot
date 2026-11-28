@@ -10,6 +10,7 @@ from aiogram.types import (
 )
 
 # --- 1. КОНФИГУРАЦИЯ ---
+# Токен берется из переменных окружения (Environment) на сервере
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 DONATION_OPTIONS = [10, 25, 50, 100, 250]  # Варианты сумм для поддержки (в звёздах)
 
@@ -87,8 +88,10 @@ def donate_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 # --- 2. НАСТРОЙКИ yt-dlp ---
+# Указываем путь к FFmpeg из библиотеки imageio-ffmpeg ДО создания словаря
+os.environ["PATH"] += os.pathsep + os.path.dirname(imageio_ffmpeg.get_ffmpeg_exe())
+
 YDL_OPTS = {
-    os.environ["PATH"] += os.pathsep + os.path.dirname(imageio_ffmpeg.get_ffmpeg_exe())
     'format': 'bestaudio/best',
     'postprocessors': [{
         'key': 'FFmpegExtractAudio',
@@ -184,7 +187,6 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> s
             pass
 
 # --- 5. ОБРАБОТЧИКИ БОТА ---
-
 @dp.message(Command("start"))
 async def start(message: types.Message, command: CommandObject):
     if command.args == "back":
