@@ -312,6 +312,10 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> s
             state['status'] = 'converting'
 
     opts = {**YDL_OPTS, 'progress_hooks': [progress_hook]}
+    # SoundCloud иногда закрывает TLS-соединение для стандартного HTTP-клиента.
+    # curl_cffi с Chrome impersonation помогает пройти такую проверку.
+    if "soundcloud.com" in url.lower():
+        opts["impersonate"] = "chrome"
     stop_flag = {'stop': False}
 
     async def updater():
