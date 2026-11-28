@@ -5,7 +5,7 @@ import sqlite3
 import yt_dlp
 import spotipy
 from spotipy.oauth2 import SpotifyClientCredentials
-from aiogram import Bot, Dispatcher, types, F
+from aiogram import Bot, Dispatcher, types, F, BaseMiddleware
 from aiogram.filters import Command, CommandObject
 from aiogram.types import (
     FSInputFile, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery,
@@ -24,6 +24,69 @@ os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
+
+REQUIRED_CHANNEL = "@phenibutovay"
+REQUIRED_CHANNEL_URL = "https://t.me/phenibutovay"
+
+
+def subscription_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📢 Перейти в канал", url=REQUIRED_CHANNEL_URL)],
+        [InlineKeyboardButton(text="✅ Проверить подписку", callback_data="check_subscription")],
+    ])
+
+
+class SubscriptionMiddleware(BaseMiddleware):
+    async def __call__(self, handler, event, data):
+        user = getattr(event, "from_user", None)
+        if user is None:
+            return await handler(event, data)
+
+        if isinstance(event, types.CallbackQuery) and event.data == "check_subscription":
+            return await handler(event, data)
+
+        try:
+            member = await data["bot"].get_chat_member(
+                chat_id=REQUIRED_CHANNEL,
+                user_id=user.id,
+            )
+            status = getattr(member.status, "value", member.status)
+            is_subscribed = status in {"creator", "administrator", "member"}
+            if status == "restricted" and getattr(member, "is_member", False):
+                is_subscribed = True
+        except Exception as e:
+            print(f"Не удалось проверить подписку на {REQUIRED_CHANNEL}: {e}")
+            await self.show_gate(
+                event,
+                "Не удалось проверить подписку. Попробуй ещё раз позже.",
+            )
+            return
+
+        if is_subscribed:
+            return await handler(event, data)
+
+        await self.show_gate(
+            event,
+            "Чтобы пользоваться ботом, подпишись на канал и нажми «Проверить подписку».",
+        )
+
+    @staticmethod
+    async def show_gate(event, text: str):
+        if isinstance(event, types.CallbackQuery):
+            await event.answer()
+            if event.message:
+                try:
+                    await event.message.edit_text(text, reply_markup=subscription_kb())
+                except Exception:
+                    await event.message.answer(text, reply_markup=subscription_kb())
+            return
+
+        if isinstance(event, types.Message):
+            await event.answer(text, reply_markup=subscription_kb())
+
+
+dp.message.outer_middleware(SubscriptionMiddleware())
+dp.callback_query.outer_middleware(SubscriptionMiddleware())
 
 # Инициализация Spotify (если ключи есть)
 spotify = None
@@ -378,6 +441,37 @@ async def cmd_broadcast(message: types.Message, command: CommandObject):
         except Exception:
             pass
     await message.answer(f"✅ Рассылка завершена. Доставлено: {success}/{len(users)}")
+
+@dp.callback_query(F.data == "check_subscription")
+async def cb_check_subscription(callback: CallbackQuery):
+    try:
+        member = await bot.get_chat_member(
+            chat_id=REQUIRED_CHANNEL,
+            user_id=callback.from_user.id,
+        )
+        status = getattr(member.status, "value", member.status)
+        is_subscribed = status in {"creator", "administrator", "member"}
+        if status == "restricted" and getattr(member, "is_member", False):
+            is_subscribed = True
+    except Exception as e:
+        print(f"Не удалось проверить подписку на {REQUIRED_CHANNEL}: {e}")
+        await callback.answer(
+            "Не удалось проверить подписку. Убедись, что бот — администратор канала.",
+            show_alert=True,
+        )
+        return
+
+    if not is_subscribed:
+        await callback.answer("Сначала подпишись на канал.", show_alert=True)
+        return
+
+    await callback.message.edit_text(
+        START_TEXT,
+        parse_mode="HTML",
+        reply_markup=main_menu_kb(),
+    )
+    await callback.answer("Подписка подтверждена!")
+
 
 @dp.callback_query(F.data == "add_track")
 async def cb_add_track(callback: CallbackQuery):
