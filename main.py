@@ -2,7 +2,6 @@ import asyncio
 import os
 import time
 import traceback
-import re
 import sqlite3
 import yt_dlp
 from yt_dlp.networking.impersonate import ImpersonateTarget
@@ -293,7 +292,11 @@ def get_spotify_query(url: str) -> tuple[str, str] | None:
 def _spotify_result_matches(artist: str | None, title: str | None, info: dict) -> bool:
     """Fail closed unless search metadata identifies the same artist and track."""
     def tokens(value):
-        return set(re.findall(r"[^\\W_]+", str(value or "").casefold(), flags=re.UNICODE))
+        normalized = "".join(
+            char if char.isalnum() else " "
+            for char in str(value or "").casefold()
+        )
+        return set(normalized.split())
 
     artist_tokens = tokens(artist)
     title_tokens = tokens(title)
