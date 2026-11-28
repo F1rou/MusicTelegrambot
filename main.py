@@ -1,6 +1,5 @@
 import asyncio
 import os
-import imageio_ffmpeg
 import yt_dlp
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command, CommandObject
@@ -88,15 +87,12 @@ def donate_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 # --- 2. НАСТРОЙКИ yt-dlp ---
-# Указываем путь к FFmpeg из библиотеки imageio-ffmpeg ДО создания словаря
-os.environ["PATH"] += os.pathsep + os.path.dirname(imageio_ffmpeg.get_ffmpeg_exe())
-
 YDL_OPTS = {
     'format': 'bestaudio/best',
     'postprocessors': [{
         'key': 'FFmpegExtractAudio',
         'preferredcodec': 'mp3',
-        'preferredquality': '192',
+        'preferredquality': '128', # Снижено до 128 kbps для экономии ресурсов
     }],
     'outtmpl': os.path.join(DOWNLOAD_DIR, '%(title)s.%(ext)s'),
     'quiet': True,
@@ -226,7 +222,6 @@ async def cb_donate_amount(callback: CallbackQuery):
         await callback.answer("Некорректная сумма", show_alert=True)
         return
 
-    # Отправляем счет БЕЗ кастомной клавиатуры, чтобы Telegram не ругался
     await bot.send_invoice(
         chat_id=callback.message.chat.id,
         title="Поддержка бота",
@@ -238,7 +233,6 @@ async def cb_donate_amount(callback: CallbackQuery):
         start_parameter="support",
     )
     
-    # Отдельным сообщением присылаем кнопку "Назад"
     await callback.message.answer(
         "Передумали? Вернитесь в главное меню:",
         reply_markup=back_kb()
