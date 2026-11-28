@@ -2,6 +2,7 @@ import asyncio
 import os
 import time
 import traceback
+import re
 import sqlite3
 import yt_dlp
 from yt_dlp.networking.impersonate import ImpersonateTarget
@@ -273,8 +274,8 @@ def _fmt_eta(sec) -> str:
     return f"{m:02d}:{s:02d}"
 
 # --- 6. ПОИСК НА YOUTUBE ПО МЕТАДАННЫМ SPOTIFY ---
-def get_spotify_query(url: str) -> str | None:
-    """Получает ссылку Spotify и возвращает поисковый запрос для YouTube."""
+def get_spotify_query(url: str) -> tuple[str, str] | None:
+    """Возвращает исполнителя и название трека из Spotify."""
     if not spotify:
         print("Spotify не инициализирован (нет ключей).")
         return None
@@ -282,23 +283,46 @@ def get_spotify_query(url: str) -> str | None:
         track = spotify.track(url)
         artist = track['artists'][0]['name']
         title = track['name']
-        query = f"{artist} - {title} audio"
+        query = f"{artist} - {title}"
         print(f"Spotify запрос: {query}")
-        return query
+        return artist, title
     except Exception as e:
         print(f"Ошибка получения данных из Spotify: {e}")
         return None
 
+def _spotify_result_matches(artist: str | None, title: str | None, info: dict) -> bool:
+    """Fail closed unless search metadata identifies the same artist and track."""
+    def tokens(value):
+        return set(re.findall(r"[^\\W_]+", str(value or "").casefold(), flags=re.UNICODE))
+
+    artist_tokens = tokens(artist)
+    title_tokens = tokens(title)
+    if not artist_tokens or not title_tokens:
+        return False
+
+    metadata = " ".join(
+        str(info.get(key) or "")
+        for key in ("title", "track", "artist", "artists", "uploader", "creator", "channel")
+    )
+    result_tokens = tokens(metadata)
+    title_overlap = len(title_tokens & result_tokens) / len(title_tokens)
+    return artist_tokens.issubset(result_tokens) and title_overlap >= 0.75
+
+
 # --- 7. СКАЧИВАНИЕ С ПРОГРЕССОМ ---
 async def download_audio_with_progress(url: str, status_msg: types.Message) -> tuple[str, bool] | None:
-    # Spotify provides metadata; locate playable audio on YouTube, with SoundCloud fallback.
+    # Spotify provides metadata; only return search results matching that exact track.
     spotify_query = None
+    spotify_artist = None
+    spotify_title = None
     if "open.spotify.com" in url:
-        spotify_query = get_spotify_query(url)
-        if not spotify_query:
+        spotify_track = get_spotify_query(url)
+        if not spotify_track:
             await status_msg.edit_text("❌ Не удалось получить информацию о треке из Spotify. Проверь, что бот настроен (ключи API).")
             return None
-        url = f"ytsearch1:{spotify_query}"
+        spotify_artist, spotify_title = spotify_track
+        spotify_query = f"{spotify_artist} - {spotify_title}"
+        url = f"ytsearch1:{spotify_query} audio"
         await status_msg.edit_text("🔍 Трек найден в Spotify. Ищу аудио...")
 
     state = {'status': 'starting', 'downloaded': 0, 'total': 0, 'speed': 0, 'eta': 0}
@@ -354,14 +378,16 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> t
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = await asyncio.to_thread(ydl.extract_info, url, download=True)
+            if spotify_query and not _spotify_result_matches(spotify_artist, spotify_title, info):
+                raise ValueError("YouTube result does not match Spotify track")
             original_filename = ydl.prepare_filename(info)
             mp3_path = os.path.splitext(original_filename)[0] + ".mp3"
             return (mp3_path, False) if os.path.exists(mp3_path) else None
     except Exception as e:
         # YouTube often returns 403 to datacenter IPs. For Spotify links, try
         # the same artist/title on SoundCloud before giving up.
-        if spotify_query and "403" in str(e):
-            print(f"YouTube вернул 403, пробую SoundCloud: {e!r}", flush=True)
+        if spotify_query and ("403" in str(e) or "does not match Spotify track" in str(e)):
+            print(f"YouTube result rejected; trying SoundCloud: {e!r}", flush=True)
             state['status'] = 'fallback'
             try:
                 fallback_url = f"scsearch5:{spotify_query}"
@@ -376,6 +402,9 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> t
                     for candidate in candidates:
                         if not candidate:
                             continue
+                        if not _spotify_result_matches(spotify_artist, spotify_title, candidate):
+                            print(f"Пропускаю SoundCloud-кандидат без точного совпадения: {candidate.get('title', '')!r}", flush=True)
+                            continue
                         track_url = candidate.get("webpage_url") or candidate.get("url")
                         if not track_url:
                             continue
@@ -387,6 +416,13 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> t
                                 ie_key=candidate.get("ie_key"),
                             )
                             if not info:
+                                continue
+                            if not _spotify_result_matches(spotify_artist, spotify_title, info):
+                                original_filename = ydl.prepare_filename(info)
+                                wrong_mp3_path = os.path.splitext(original_filename)[0] + ".mp3"
+                                if os.path.exists(wrong_mp3_path):
+                                    os.remove(wrong_mp3_path)
+                                print(f"Пропускаю SoundCloud-файл без точного совпадения: {info.get('title', '')!r}", flush=True)
                                 continue
                             original_filename = ydl.prepare_filename(info)
                             mp3_path = os.path.splitext(original_filename)[0] + ".mp3"
