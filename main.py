@@ -364,13 +364,35 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> s
             print(f"YouTube вернул 403, пробую SoundCloud: {e!r}", flush=True)
             state['status'] = 'fallback'
             try:
-                fallback_url = f"scsearch1:{spotify_query}"
+                fallback_url = f"scsearch5:{spotify_query}"
                 with yt_dlp.YoutubeDL(opts) as ydl:
-                    info = await asyncio.to_thread(ydl.extract_info, fallback_url, download=True)
-                    original_filename = ydl.prepare_filename(info)
-                    mp3_path = os.path.splitext(original_filename)[0] + ".mp3"
-                    if os.path.exists(mp3_path):
-                        return mp3_path
+                    search_info = await asyncio.to_thread(
+                        ydl.extract_info, fallback_url, download=False
+                    )
+                    candidates = search_info.get("entries") or [search_info]
+                    for candidate in candidates:
+                        if not candidate:
+                            continue
+                        track_url = candidate.get("webpage_url") or candidate.get("url")
+                        if not track_url:
+                            continue
+                        try:
+                            info = await asyncio.to_thread(
+                                ydl.extract_info, track_url, download=True
+                            )
+                            if not info:
+                                continue
+                            original_filename = ydl.prepare_filename(info)
+                            mp3_path = os.path.splitext(original_filename)[0] + ".mp3"
+                            if os.path.exists(mp3_path):
+                                return mp3_path
+                        except Exception as candidate_error:
+                            print(
+                                f"Пропускаю результат SoundCloud ({type(candidate_error).__name__}): "
+                                f"{candidate_error!r}",
+                                flush=True,
+                            )
+                    print("В первых пяти результатах SoundCloud нет скачиваемого трека.", flush=True)
             except Exception as fallback_error:
                 print(f"Ошибка поиска/скачивания в SoundCloud ({type(fallback_error).__name__}): {fallback_error!r}", flush=True)
                 traceback.print_exc()
