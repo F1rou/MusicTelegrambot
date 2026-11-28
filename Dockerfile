@@ -1,17 +1,17 @@
-FROM python:3.11-slim
+FROM python:3.11-slim-bookworm
 
-# Устанавливаем системный FFmpeg (на случай, если понадобится)
-RUN apt-get update && apt-get install -y ffmpeg
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
 
-# Создаем рабочую папку
 WORKDIR /app
 
-# Копируем файл с зависимостями и устанавливаем их
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# Устанавливаем зависимости и принудительно обновляем yt-dlp
+RUN pip install --no-cache-dir -r requirements.txt && \
+    pip install -U --no-cache-dir yt-dlp
 
-# Копируем остальные файлы (main.py, куки и т.д.)
 COPY . .
 
-# Запускаем бота
 CMD ["python", "main.py"]
