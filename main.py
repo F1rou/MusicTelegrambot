@@ -290,7 +290,7 @@ def get_spotify_query(url: str) -> str | None:
         return None
 
 # --- 7. СКАЧИВАНИЕ С ПРОГРЕССОМ ---
-async def download_audio_with_progress(url: str, status_msg: types.Message) -> str | None:
+async def download_audio_with_progress(url: str, status_msg: types.Message) -> tuple[str, bool] | None:
     # Spotify provides metadata; locate playable audio on YouTube, with SoundCloud fallback.
     spotify_query = None
     if "open.spotify.com" in url:
@@ -356,7 +356,7 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> s
             info = await asyncio.to_thread(ydl.extract_info, url, download=True)
             original_filename = ydl.prepare_filename(info)
             mp3_path = os.path.splitext(original_filename)[0] + ".mp3"
-            return mp3_path if os.path.exists(mp3_path) else None
+            return (mp3_path, False) if os.path.exists(mp3_path) else None
     except Exception as e:
         # YouTube often returns 403 to datacenter IPs. For Spotify links, try
         # the same artist/title on SoundCloud before giving up.
@@ -391,7 +391,7 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> s
                             original_filename = ydl.prepare_filename(info)
                             mp3_path = os.path.splitext(original_filename)[0] + ".mp3"
                             if os.path.exists(mp3_path):
-                                return mp3_path
+                                return mp3_path, True
                         except Exception as candidate_error:
                             print(
                                 f"Пропускаю результат SoundCloud ({type(candidate_error).__name__}): "
@@ -661,7 +661,9 @@ async def handle_link(message: types.Message):
 
     url = message.text.strip()
     status_msg = await message.answer("⏳ Начинаю обработку...")
-    file_path = await download_audio_with_progress(url, status_msg)
+    download_result = await download_audio_with_progress(url, status_msg)
+    file_path = download_result[0] if download_result else None
+    used_soundcloud_fallback = download_result[1] if download_result else False
 
     if file_path and os.path.exists(file_path):
         if user_id != ADMIN_ID:
@@ -673,7 +675,10 @@ async def handle_link(message: types.Message):
             os.remove(file_path)
             return
         try:
-            await message.answer_audio(FSInputFile(file_path), caption="Готово! 🎵")
+            caption = "Готово! 🎵"
+            if used_soundcloud_fallback:
+                caption += "\n⚠️ Источник — SoundCloud; качество может быть ниже оригинала."
+            await message.answer_audio(FSInputFile(file_path), caption=caption)
             await status_msg.delete()
         except Exception as e:
             await status_msg.edit_text(f"Не удалось отправить файл: {e}")
