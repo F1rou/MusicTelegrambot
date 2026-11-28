@@ -354,7 +354,7 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> s
             mp3_path = os.path.splitext(original_filename)[0] + ".mp3"
             return mp3_path if os.path.exists(mp3_path) else None
     except Exception as e:
-        print(f"Ошибка скачивания: {e}")
+        print(f"Ошибка скачивания ({type(e).__name__}): {e!r}", flush=True)
         return None
     finally:
         stop_flag['stop'] = True
