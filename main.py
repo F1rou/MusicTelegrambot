@@ -21,7 +21,7 @@ os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-# Переменная для защиты от спама (в оперативной памяти)
+# Переменная для защиты от спама
 user_cooldowns = {}
 
 # --- 2. БАЗА ДАННЫХ (SQLite) ---
@@ -74,7 +74,6 @@ def get_all_users():
     conn.close()
     return users
 
-# Инициализируем БД при запуске
 init_db()
 
 # --- 3. ТЕКСТЫ И КЛАВИАТУРЫ ---
@@ -140,6 +139,13 @@ YDL_OPTS = {
     'quiet': True,
     'noplaylist': True,
     'cookiefile': 'yandex_cookies.txt',
+    
+    # --- ФИКСЫ ДЛЯ SOUNDCLOUD ---
+    'no_part': True,              
+    'no_mtime': True,             
+    'retries': 10,                
+    'fragment_retries': 10,       
+    'skip_unavailable_fragments': True, 
 }
 
 # --- 5. ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ---
@@ -223,15 +229,13 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> s
 
 # --- 7. ФОНОВАЯ ОЧИСТКА ---
 async def cleanup_loop():
-    """Раз в час удаляет файлы из папки downloads, которые старше 1 часа."""
     while True:
-        await asyncio.sleep(3600) # Ждем 1 час
+        await asyncio.sleep(3600)
         try:
             now = time.time()
             for filename in os.listdir(DOWNLOAD_DIR):
                 filepath = os.path.join(DOWNLOAD_DIR, filename)
                 if os.path.isfile(filepath):
-                    # Если файл создан больше часа назад
                     if now - os.path.getmtime(filepath) > 3600:
                         os.remove(filepath)
                         print(f"Удален старый файл: {filename}")
@@ -242,9 +246,7 @@ async def cleanup_loop():
 
 @dp.message(Command("start"))
 async def start(message: types.Message, command: CommandObject):
-    # Регистрируем пользователя в БД
     add_user(message.from_user.id, message.from_user.first_name, message.from_user.username)
-    
     if command.args == "back":
         await message.answer("Главное меню:", reply_markup=main_menu_kb())
     else:
@@ -266,7 +268,7 @@ async def cmd_donate(message: types.Message):
 @dp.message(Command("stats"))
 async def cmd_stats(message: types.Message):
     if message.from_user.id != ADMIN_ID:
-        return # Игнорируем, если это не админ
+        return
     users_count, downloads_count = get_stats()
     await message.answer(
         f"📊 <b>Статистика бота</b>\n\n"
@@ -279,7 +281,6 @@ async def cmd_stats(message: types.Message):
 async def cmd_broadcast(message: types.Message, command: CommandObject):
     if message.from_user.id != ADMIN_ID:
         return
-    
     if not command.args:
         await message.answer("⚠️ Использование: <code>/broadcast Текст сообщения</code>", parse_mode="HTML")
         return
@@ -289,15 +290,13 @@ async def cmd_broadcast(message: types.Message, command: CommandObject):
     success = 0
     
     await message.answer(f"🚀 Начинаю рассылку для {len(users)} пользователей...")
-    
     for user_id in users:
         try:
             await bot.send_message(user_id, text_to_send, parse_mode="HTML")
             success += 1
-            await asyncio.sleep(0.05) # Защита от блокировки Telegram за спам
+            await asyncio.sleep(0.05)
         except Exception:
-            pass # Игнорируем, если пользователь заблокировал бота
-            
+            pass
     await message.answer(f"✅ Рассылка завершена. Доставлено: {success}/{len(users)}")
 
 # --- INLINE КНОПКИ ---
@@ -372,7 +371,6 @@ async def handle_link(message: types.Message):
     user_id = message.from_user.id
     current_time = time.time()
 
-    # ПРОВЕРКА КУЛДАУНА (30 секунд)
     if user_id in user_cooldowns:
         time_passed = current_time - user_cooldowns[user_id]
         if time_passed < 30:
@@ -386,9 +384,7 @@ async def handle_link(message: types.Message):
     file_path = await download_audio_with_progress(url, status_msg)
 
     if file_path and os.path.exists(file_path):
-        # Обновляем кулдаун только при успешном старте
         user_cooldowns[user_id] = time.time()
-        # Записываем в статистику
         add_download(user_id)
         
         size = os.path.getsize(file_path)
@@ -411,7 +407,6 @@ async def handle_link(message: types.Message):
 
 # --- 9. ЗАПУСК ---
 async def main():
-    # Запускаем фоновую очистку
     asyncio.create_task(cleanup_loop())
     print("Бот запущен...")
     await dp.start_polling(bot)
