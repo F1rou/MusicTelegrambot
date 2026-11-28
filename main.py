@@ -129,8 +129,16 @@ def back_kb(callback_data: str = "back") -> InlineKeyboardMarkup:
 
 def add_platforms_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="Spotify", callback_data="add_spotify")],
-        [InlineKeyboardButton(text="Яндекс Музыка", callback_data="add_yandex")],
+        [InlineKeyboardButton(
+            text="Spotify",
+            callback_data="add_spotify",
+            icon_custom_emoji_id="5069273509180474269",
+        )],
+        [InlineKeyboardButton(
+            text="Яндекс Музыка",
+            callback_data="add_yandex",
+            icon_custom_emoji_id="5069284886548841452",
+        )],
         [InlineKeyboardButton(text="◀️ Назад", callback_data="back")],
     ])
 
