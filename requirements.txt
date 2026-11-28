@@ -1,4 +1,3 @@
 aiogram
 yt-dlp
 yt-dlp-yandex-music
-imageio-ffmpeg
