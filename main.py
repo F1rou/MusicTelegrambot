@@ -141,11 +141,14 @@ YDL_OPTS = {
     'cookiefile': 'yandex_cookies.txt',
     
     # --- ФИКСЫ ДЛЯ SOUNDCLOUD ---
-    'no_part': True,              
-    'no_mtime': True,             
-    'retries': 10,                
-    'fragment_retries': 10,       
-    'skip_unavailable_fragments': True, 
+    'no_part': True,
+    'no_mtime': True,
+    'retries': 'infinite',
+    'fragment_retries': 'infinite',
+    'skip_unavailable_fragments': True,
+    'concurrent_fragment_downloads': 3,    # Скачивать 3 фрагмента одновременно
+    'hls_use_mpegts': True,                # Обход ошибки индекса
+    'hls_prefer_native': True,             # Использовать нативный HLS
 }
 
 # --- 5. ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ---
@@ -205,7 +208,9 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> s
                 try:
                     await status_msg.edit_text(text)
                     last_text = text
-                except Exception:
+                except Exception as e:
+                    # Защита от падения, если Telegram не принимает обновление
+                    print(f"Не удалось обновить прогресс: {e}")
                     pass
 
     updater_task = asyncio.create_task(updater())
