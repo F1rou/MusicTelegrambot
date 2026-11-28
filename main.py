@@ -2,6 +2,8 @@ import asyncio
 import os
 import time
 import traceback
+import glob
+import subprocess
 import sqlite3
 import yt_dlp
 from yt_dlp.networking.impersonate import ImpersonateTarget
@@ -693,6 +695,44 @@ async def process_successful_payment(message: types.Message):
     amount = message.successful_payment.total_amount
     await message.answer(f"🙏 <b>Спасибо за поддержку!</b>\n\nТы отправил {amount} ⭐️. Пиши @psycholuv, если есть идеи!", parse_mode="HTML")
 
+def _prepare_telegram_thumbnail(audio_path: str) -> str | None:
+    stem = os.path.splitext(audio_path)[0]
+    source_path = None
+    for extension in (".jpg", ".jpeg", ".png", ".webp"):
+        matches = glob.glob(stem + extension)
+        if matches:
+            source_path = matches[0]
+            break
+    if not source_path:
+        return None
+
+    thumbnail_path = stem + ".telegram.jpg"
+    for quality in ("5", "8", "10"):
+        try:
+            subprocess.run(
+                [
+                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                    "-i", source_path,
+                    "-vf", "scale=320:320:force_original_aspect_ratio=decrease",
+                    "-frames:v", "1", "-q:v", quality, thumbnail_path,
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=20,
+            )
+            if os.path.getsize(thumbnail_path) < 200 * 1024:
+                return thumbnail_path
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+    try:
+        os.remove(thumbnail_path)
+    except OSError:
+        pass
+    return None
+
+
 @dp.message(F.text.startswith("http"))
 async def handle_link(message: types.Message):
     user_id = message.from_user.id
@@ -720,17 +760,26 @@ async def handle_link(message: types.Message):
             await status_msg.edit_text("❌ Файл больше 50 МБ, Telegram-боты такое не отправляют.")
             os.remove(file_path)
             return
+        thumbnail_path = await asyncio.to_thread(_prepare_telegram_thumbnail, file_path)
         try:
             caption = "Готово! 🎵"
             if used_soundcloud_fallback:
                 caption += "\n⚠️ Источник — SoundCloud; качество может быть ниже оригинала."
-            await message.answer_audio(FSInputFile(file_path), caption=caption)
+            if thumbnail_path:
+                await message.answer_audio(
+                    FSInputFile(file_path),
+                    thumbnail=FSInputFile(thumbnail_path),
+                    caption=caption,
+                )
+            else:
+                await message.answer_audio(FSInputFile(file_path), caption=caption)
             await status_msg.delete()
         except Exception as e:
             await status_msg.edit_text(f"Не удалось отправить файл: {e}")
         finally:
-            if os.path.exists(file_path):
-                os.remove(file_path)
+            for temporary_path in (file_path, thumbnail_path):
+                if temporary_path and os.path.exists(temporary_path):
+                    os.remove(temporary_path)
     else:
         if "open.spotify.com" in url:
             await status_msg.edit_text(
