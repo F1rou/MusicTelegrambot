@@ -4,6 +4,7 @@ import time
 import traceback
 import sqlite3
 import yt_dlp
+from yt_dlp.networking.impersonate import ImpersonateTarget
 import spotipy
 from spotipy.oauth2 import SpotifyClientCredentials
 from aiogram import Bot, Dispatcher, types, F, BaseMiddleware
@@ -316,7 +317,7 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> s
     # SoundCloud иногда закрывает TLS-соединение для стандартного HTTP-клиента.
     # curl_cffi с Chrome impersonation помогает пройти такую проверку.
     if "soundcloud.com" in url.lower():
-        opts["impersonate"] = "chrome"
+        opts["impersonate"] = ImpersonateTarget.from_str("chrome")
     stop_flag = {'stop': False}
 
     async def updater():
