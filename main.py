@@ -704,6 +704,7 @@ def _prepare_telegram_thumbnail(audio_path: str) -> str | None:
             source_path = matches[0]
             break
     if not source_path:
+        print(f"Обложка не найдена рядом с MP3: {stem}", flush=True)
         return None
 
     thumbnail_path = stem + ".telegram.jpg"
@@ -721,9 +722,12 @@ def _prepare_telegram_thumbnail(audio_path: str) -> str | None:
                 stderr=subprocess.DEVNULL,
                 timeout=20,
             )
-            if os.path.getsize(thumbnail_path) < 200 * 1024:
+            thumbnail_size = os.path.getsize(thumbnail_path)
+            if thumbnail_size < 200 * 1024:
+                print(f"Миниатюра подготовлена ({thumbnail_size} байт): {thumbnail_path}", flush=True)
                 return thumbnail_path
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"Не удалось подготовить миниатюру: {e}", flush=True)
             return None
 
     try:
