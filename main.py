@@ -1,6 +1,7 @@
 import asyncio
 import os
 import time
+import traceback
 import sqlite3
 import yt_dlp
 import spotipy
@@ -355,6 +356,7 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> s
             return mp3_path if os.path.exists(mp3_path) else None
     except Exception as e:
         print(f"Ошибка скачивания ({type(e).__name__}): {e!r}", flush=True)
+        traceback.print_exc()
         return None
     finally:
         stop_flag['stop'] = True
