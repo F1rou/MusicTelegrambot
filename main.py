@@ -5,6 +5,10 @@ import traceback
 import glob
 import subprocess
 import sqlite3
+import threading
+import uuid
+from collections import deque
+from dataclasses import dataclass, field
 import yt_dlp
 from yt_dlp.networking.impersonate import ImpersonateTarget
 import spotipy
@@ -102,6 +106,26 @@ if SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET:
         print(f"Не удалось инициализировать Spotify: {e}")
 
 user_cooldowns = {}
+download_queue = deque()
+download_jobs = {}
+active_download_job = None
+queue_wakeup = asyncio.Event()
+MAX_QUEUED_PER_USER = 5
+MAX_QUEUED_TOTAL = 20
+
+
+@dataclass
+class DownloadJob:
+    job_id: str
+    user_id: int
+    url: str
+    status_message: types.Message
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+
+
+class DownloadCancelled(Exception):
+    pass
+
 
 # --- 2. БАЗА ДАННЫХ (SQLite) ---
 def init_db():
@@ -113,6 +137,18 @@ def init_db():
     cursor.execute("""CREATE TABLE IF NOT EXISTS downloads (
         id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS donations (
+        payment_charge_id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, amount INTEGER NOT NULL,
+        timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS user_settings (
+        user_id INTEGER PRIMARY KEY, quality INTEGER NOT NULL DEFAULT 128
+    )""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS download_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+        source_url TEXT NOT NULL, title TEXT NOT NULL,
+        timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )""")
     conn.commit()
     conn.close()
 
@@ -123,12 +159,82 @@ def add_user(user_id, first_name, username):
     conn.commit()
     conn.close()
 
-def add_download(user_id):
+def add_download(user_id, source_url, title):
     conn = sqlite3.connect("bot_database.db")
     cursor = conn.cursor()
     cursor.execute("INSERT INTO downloads (user_id) VALUES (?)", (user_id,))
+    cursor.execute(
+        "INSERT INTO download_history (user_id, source_url, title) VALUES (?, ?, ?)",
+        (user_id, source_url, title),
+    )
     conn.commit()
     conn.close()
+
+
+def record_donation(user_id: int, amount: int, payment_charge_id: str):
+    conn = sqlite3.connect("bot_database.db")
+    cursor = conn.cursor()
+    cursor.execute(
+        "INSERT OR IGNORE INTO donations (payment_charge_id, user_id, amount) VALUES (?, ?, ?)",
+        (payment_charge_id, user_id, amount),
+    )
+    conn.commit()
+    conn.close()
+
+
+def has_donated(user_id: int) -> bool:
+    conn = sqlite3.connect("bot_database.db")
+    cursor = conn.cursor()
+    cursor.execute("SELECT 1 FROM donations WHERE user_id = ? LIMIT 1", (user_id,))
+    result = cursor.fetchone() is not None
+    conn.close()
+    return result
+
+
+def get_user_quality(user_id: int) -> int:
+    conn = sqlite3.connect("bot_database.db")
+    cursor = conn.cursor()
+    cursor.execute("SELECT quality FROM user_settings WHERE user_id = ?", (user_id,))
+    row = cursor.fetchone()
+    conn.close()
+    return row[0] if row and row[0] in {128, 192, 320} else 128
+
+
+def set_user_quality(user_id: int, quality: int):
+    conn = sqlite3.connect("bot_database.db")
+    cursor = conn.cursor()
+    cursor.execute(
+        "INSERT INTO user_settings (user_id, quality) VALUES (?, ?) "
+        "ON CONFLICT(user_id) DO UPDATE SET quality = excluded.quality",
+        (user_id, quality),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_download_history(user_id: int, limit: int = 10):
+    conn = sqlite3.connect("bot_database.db")
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT id, title, source_url FROM download_history "
+        "WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+        (user_id, limit),
+    )
+    rows = cursor.fetchall()
+    conn.close()
+    return rows
+
+
+def get_history_item(user_id: int, item_id: int):
+    conn = sqlite3.connect("bot_database.db")
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT source_url FROM download_history WHERE id = ? AND user_id = ?",
+        (item_id, user_id),
+    )
+    row = cursor.fetchone()
+    conn.close()
+    return row[0] if row else None
 
 def get_stats():
     conn = sqlite3.connect("bot_database.db")
