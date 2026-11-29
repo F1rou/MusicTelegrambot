@@ -811,7 +811,7 @@ async def process_pre_checkout(query: PreCheckoutQuery):
     await query.answer(ok=True)
 
 @dp.message(F.successful_payment)
-async async def process_successful_payment(message: types.Message):
+async def process_successful_payment(message: types.Message):
     payment = message.successful_payment
     amount = payment.total_amount
     record_donation(message.from_user.id, amount, payment.telegram_payment_charge_id)
@@ -919,7 +919,6 @@ async def cb_set_quality(callback: CallbackQuery):
         await callback.answer("Сначала поддержи бота на любую сумму ⭐️", show_alert=True)
         return
     set_user_quality(callback.from_user.id, quality)
-    await callback.answer(f"Выбрано качество {quality} кбит/с.")
     await show_quality(callback)
 
 
