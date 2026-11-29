@@ -292,6 +292,8 @@ DONATE_TEXT = "⭐ <b>Поддержать проект</b>\n\nВыбери, н�
 
 def main_menu_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📚 История загрузок", callback_data="history")],
+        [InlineKeyboardButton(text="🎚 Качество MP3", callback_data="quality")],
         [InlineKeyboardButton(
             text="Как пользоваться",
             callback_data="howto",
@@ -428,7 +430,7 @@ def _spotify_result_matches(artist: str | None, title: str | None, info: dict) -
 
 
 # --- 7. СКАЧИВАНИЕ С ПРОГРЕССОМ ---
-async def download_audio_with_progress(url: str, status_msg: types.Message) -> tuple[str, bool] | None:
+async def download_audio_with_progress(url: str, status_msg: types.Message, quality: int = 128, cancel_event=None, job_id: str | None = None) -> tuple[str, bool] | None:
     # Spotify provides metadata; only return search results matching that exact track.
     spotify_query = None
     spotify_artist = None
@@ -446,6 +448,8 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> t
     state = {'status': 'starting', 'downloaded': 0, 'total': 0, 'speed': 0, 'eta': 0}
 
     def progress_hook(d):
+        if cancel_event and cancel_event.is_set():
+            raise DownloadCancelled()
         if d['status'] == 'downloading':
             state['status'] = 'downloading'
             state['downloaded'] = d.get('downloaded_bytes', 0) or 0
@@ -456,6 +460,8 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> t
             state['status'] = 'converting'
 
     opts = {**YDL_OPTS, 'progress_hooks': [progress_hook]}
+    opts['postprocessors'] = [dict(pp) for pp in YDL_OPTS['postprocessors']]
+    opts['postprocessors'][0]['preferredquality'] = str(quality)
     # SoundCloud иногда закрывает TLS-соединение для стандартного HTTP-клиента.
     # curl_cffi с Chrome impersonation помогает пройти такую проверку.
     if "soundcloud.com" in url.lower() or url.lower().startswith("ytsearch"):
@@ -485,7 +491,7 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> t
 
             if text != last_text:
                 try:
-                    await status_msg.edit_text(text)
+                    await status_msg.edit_text(text, reply_markup=cancel_kb(job_id) if job_id else None)
                     last_text = text
                 except Exception as e:
                     print(f"Не удалось обновить прогресс: {e}")
@@ -496,11 +502,15 @@ async def download_audio_with_progress(url: str, status_msg: types.Message) -> t
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = await asyncio.to_thread(ydl.extract_info, url, download=True)
+            if cancel_event and cancel_event.is_set():
+                raise DownloadCancelled()
             if spotify_query and not _spotify_result_matches(spotify_artist, spotify_title, info):
                 raise ValueError("YouTube result does not match Spotify track")
             original_filename = ydl.prepare_filename(info)
             mp3_path = os.path.splitext(original_filename)[0] + ".mp3"
             return (mp3_path, False) if os.path.exists(mp3_path) else None
+    except DownloadCancelled:
+        raise
     except Exception as e:
         # YouTube often returns 403 to datacenter IPs. For Spotify links, try
         # the same artist/title on SoundCloud before giving up.
@@ -801,9 +811,15 @@ async def process_pre_checkout(query: PreCheckoutQuery):
     await query.answer(ok=True)
 
 @dp.message(F.successful_payment)
-async def process_successful_payment(message: types.Message):
-    amount = message.successful_payment.total_amount
-    await message.answer(f"🙏 <b>Спасибо за поддержку!</b>\n\nТы отправил {amount} ⭐️. Пиши @psycholuv, если есть идеи!", parse_mode="HTML")
+async async def process_successful_payment(message: types.Message):
+    payment = message.successful_payment
+    amount = payment.total_amount
+    record_donation(message.from_user.id, amount, payment.telegram_payment_charge_id)
+    await message.answer(
+        f"🙏 <b>Спасибо за поддержку!</b>\n\nТы отправил {amount} ⭐️.\n"
+        "Теперь доступны настройки качества MP3 192 и 320 кбит/с. Пиши @psycholuv, если есть идеи!",
+        parse_mode="HTML",
+    )
 
 def _prepare_telegram_thumbnail(audio_path: str) -> str | None:
     stem = os.path.splitext(audio_path)[0]
@@ -847,32 +863,140 @@ def _prepare_telegram_thumbnail(audio_path: str) -> str | None:
     return None
 
 
-@dp.message(F.text.startswith("http"))
-async def handle_link(message: types.Message):
-    user_id = message.from_user.id
-    current_time = time.time()
+def cancel_kb(job_id: str | None) -> InlineKeyboardMarkup | None:
+    if not job_id:
+        return None
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✖️ Отменить", callback_data=f"cancel_{job_id}")
+    ]])
 
+
+def quality_kb(selected: int, unlocked: bool) -> InlineKeyboardMarkup:
+    choices = []
+    for quality in (128, 192, 320):
+        label = f"{'✅ ' if quality == selected else ''}{quality} кбит/с"
+        if quality > 128 and not unlocked:
+            label = f"🔒 {quality} кбит/с"
+        choices.append(InlineKeyboardButton(text=label, callback_data=f"quality_{quality}"))
+    return InlineKeyboardMarkup(inline_keyboard=[
+        choices,
+        [InlineKeyboardButton(text="◀️ Назад", callback_data="back")],
+    ])
+
+
+async def show_quality(callback: CallbackQuery):
+    donated = has_donated(callback.from_user.id)
+    selected = get_user_quality(callback.from_user.id)
+    text = "🎚 <b>Качество MP3</b>\n\n"
+    text += "Выбери качество файла. По умолчанию используется 128 кбит/с."
+    if donated:
+        text += "\nПосле поддержки бота тебе доступны 192 и 320 кбит/с."
+    else:
+        text += "\nКачество 192 и 320 кбит/с откроется после любой успешной поддержки бота."
+    try:
+        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=quality_kb(selected, donated))
+    except Exception:
+        await callback.message.answer(text, parse_mode="HTML", reply_markup=quality_kb(selected, donated))
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "quality")
+async def cb_quality(callback: CallbackQuery):
+    await show_quality(callback)
+
+
+@dp.callback_query(F.data.startswith("quality_"))
+async def cb_set_quality(callback: CallbackQuery):
+    try:
+        quality = int(callback.data.split("_", 1)[1])
+    except (ValueError, IndexError):
+        await callback.answer("Некорректное качество.", show_alert=True)
+        return
+    if quality not in {128, 192, 320}:
+        await callback.answer("Такое качество недоступно.", show_alert=True)
+        return
+    if quality > 128 and not has_donated(callback.from_user.id):
+        await callback.answer("Сначала поддержи бота на любую сумму ⭐️", show_alert=True)
+        return
+    set_user_quality(callback.from_user.id, quality)
+    await callback.answer(f"Выбрано качество {quality} кбит/с.")
+    await show_quality(callback)
+
+
+@dp.callback_query(F.data == "history")
+async def cb_history(callback: CallbackQuery):
+    rows = get_download_history(callback.from_user.id)
+    if not rows:
+        text = "📚 История загрузок пока пуста."
+        keyboard = back_kb()
+    else:
+        text = "📚 <b>Последние загрузки</b>\nНажми на трек, чтобы скачать его снова."
+        buttons = []
+        for item_id, title, _url in rows:
+            short_title = title if len(title) <= 38 else title[:35] + "…"
+            buttons.append([InlineKeyboardButton(text=f"🔄 {short_title}", callback_data=f"redownload_{item_id}")])
+        buttons.append([InlineKeyboardButton(text="◀️ Назад", callback_data="back")])
+        keyboard = InlineKeyboardMarkup(inline_keyboard=buttons)
+    try:
+        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=keyboard)
+    except Exception:
+        await callback.message.answer(text, parse_mode="HTML", reply_markup=keyboard)
+    await callback.answer()
+
+
+async def enqueue_download(url: str, user_id: int, reply_target):
+    user_jobs = sum(1 for job in download_jobs.values() if job.user_id == user_id)
+    if user_jobs >= MAX_QUEUED_PER_USER or len(download_jobs) >= MAX_QUEUED_TOTAL:
+        await reply_target.answer("⏳ Очередь сейчас заполнена. Попробуй отправить ссылку чуть позже.")
+        return
+    job_id = uuid.uuid4().hex[:12]
+    status = await reply_target.answer(
+        f"⏳ Добавил в очередь. Позиция: {len(download_queue) + (1 if active_download_job else 0) + 1}",
+        reply_markup=cancel_kb(job_id),
+    )
+    job = DownloadJob(job_id, user_id, url, status)
+    download_jobs[job_id] = job
+    download_queue.append(job)
+    queue_wakeup.set()
+
+
+async def process_download_job(job: DownloadJob):
+    user_id = job.user_id
+    status_msg = job.status_message
     if user_id != ADMIN_ID and user_id in user_cooldowns:
-        time_passed = current_time - user_cooldowns[user_id]
-        if time_passed < 30:
-            wait_time = int(30 - time_passed)
-            await message.answer(f"⏳ Не так быстро! Подожди ещё {wait_time} сек.")
+        wait = 30 - (time.time() - user_cooldowns[user_id])
+        if wait > 0:
+            try:
+                await status_msg.edit_text(
+                    f"⏳ В очереди. Начну через {int(wait) + 1} сек.",
+                    reply_markup=cancel_kb(job.job_id),
+                )
+            except Exception:
+                pass
+            await asyncio.sleep(wait)
+    if job.cancel_event.is_set():
+        return
+    if user_id != ADMIN_ID:
+        user_cooldowns[user_id] = time.time()
+    quality = get_user_quality(user_id)
+    try:
+        download_result = await download_audio_with_progress(
+            job.url, status_msg, quality=quality,
+            cancel_event=job.cancel_event, job_id=job.job_id,
+        )
+        if job.cancel_event.is_set():
+            raise DownloadCancelled()
+        file_path = download_result[0] if download_result else None
+        used_soundcloud_fallback = download_result[1] if download_result else False
+        if not file_path or not os.path.exists(file_path):
+            if "open.spotify.com" in job.url:
+                await status_msg.edit_text("⚠️ Этот трек пока не удалось скачать. Попробуй отправить другой трек.")
+            else:
+                await status_msg.edit_text("❌ Не удалось скачать трек. Проверь, что ссылка ведёт прямо на трек.")
             return
-
-    url = message.text.strip()
-    status_msg = await message.answer("⏳ Начинаю обработку...")
-    download_result = await download_audio_with_progress(url, status_msg)
-    file_path = download_result[0] if download_result else None
-    used_soundcloud_fallback = download_result[1] if download_result else False
-
-    if file_path and os.path.exists(file_path):
-        if user_id != ADMIN_ID:
-            user_cooldowns[user_id] = time.time()
-        add_download(user_id)
         size = os.path.getsize(file_path)
         if size > 50 * 1024 * 1024:
             await status_msg.edit_text("❌ Файл больше 50 МБ, Telegram-боты такое не отправляют.")
-            os.remove(file_path)
             return
         thumbnail_path = await asyncio.to_thread(_prepare_telegram_thumbnail, file_path)
         try:
@@ -880,13 +1004,16 @@ async def handle_link(message: types.Message):
             if used_soundcloud_fallback:
                 caption += "\n⚠️ Источник — SoundCloud; качество может быть ниже оригинала."
             if thumbnail_path:
-                await message.answer_audio(
-                    FSInputFile(file_path),
+                await bot.send_audio(
+                    chat_id=status_msg.chat.id,
+                    audio=FSInputFile(file_path),
                     thumbnail=FSInputFile(thumbnail_path),
                     caption=caption,
                 )
             else:
-                await message.answer_audio(FSInputFile(file_path), caption=caption)
+                await bot.send_audio(chat_id=status_msg.chat.id, audio=FSInputFile(file_path), caption=caption)
+            title = os.path.splitext(os.path.basename(file_path))[0]
+            add_download(user_id, job.url, title)
             await status_msg.delete()
         except Exception as e:
             await status_msg.edit_text(f"Не удалось отправить файл: {e}")
@@ -894,20 +1021,87 @@ async def handle_link(message: types.Message):
             for temporary_path in (file_path, thumbnail_path):
                 if temporary_path and os.path.exists(temporary_path):
                     os.remove(temporary_path)
-    else:
-        if "open.spotify.com" in url:
-            await status_msg.edit_text(
-                "⚠️ Этот трек пока не удалось скачать. Попробуй отправить другой трек."
-            )
+    except DownloadCancelled:
+        try:
+            await status_msg.edit_text("✅ Загрузка отменена.")
+        except Exception:
+            pass
+    except Exception as e:
+        print(f"Ошибка задачи загрузки {job.job_id}: {e!r}", flush=True)
+        try:
+            await status_msg.edit_text("❌ Не удалось обработать ссылку. Попробуй ещё раз позже.")
+        except Exception:
+            pass
+
+
+async def download_worker():
+    global active_download_job
+    while True:
+        if not download_queue:
+            queue_wakeup.clear()
+            await queue_wakeup.wait()
+            continue
+        job = download_queue.popleft()
+        active_download_job = job
+        if not job.cancel_event.is_set():
+            try:
+                await process_download_job(job)
+            finally:
+                active_download_job = None
+                download_jobs.pop(job.job_id, None)
         else:
-            await status_msg.edit_text(
-                "❌ Не удалось скачать трек.\n"
-                "Проверь, что ссылка прямая (на трек, а не на профиль/плейлист)."
-            )
+            download_jobs.pop(job.job_id, None)
+        await asyncio.sleep(0)
+
+
+@dp.callback_query(F.data.startswith("cancel_"))
+async def cb_cancel_download(callback: CallbackQuery):
+    job_id = callback.data.removeprefix("cancel_")
+    job = download_jobs.get(job_id)
+    if not job or job.user_id != callback.from_user.id:
+        await callback.answer("Задача уже завершена или не найдена.", show_alert=True)
+        return
+    job.cancel_event.set()
+    if job is not active_download_job:
+        download_jobs.pop(job_id, None)
+        try:
+            await job.status_message.edit_text("✅ Загрузка удалена из очереди.")
+        except Exception:
+            pass
+    else:
+        try:
+            await job.status_message.edit_text("⏳ Отменяю загрузку…", reply_markup=None)
+        except Exception:
+            pass
+    await callback.answer("Отмена запрошена.")
+
+
+@dp.callback_query(F.data.startswith("redownload_"))
+async def cb_redownload(callback: CallbackQuery):
+    try:
+        item_id = int(callback.data.split("_", 1)[1])
+    except (ValueError, IndexError):
+        await callback.answer("Некорректная запись.", show_alert=True)
+        return
+    row = get_history_item(callback.from_user.id, item_id)
+    if not row:
+        await callback.answer("Запись не найдена.", show_alert=True)
+        return
+    await enqueue_download(row[0], callback.from_user.id, callback.message)
+    await callback.answer("Добавлено в очередь.")
+
+
+@dp.message(F.text.startswith("http"))
+async def handle_link(message: types.Message):
+    await enqueue_download(message.text.strip(), message.from_user.id, message)
+
+
 
 # --- 10. ЗАПУСК ---
 async def main():
+    init_db()
     asyncio.create_task(cleanup_loop())
+    asyncio.create_task(download_worker())
     print("Бот запущен...")
     if spotify:
         print("Spotify API подключен.")
