@@ -292,7 +292,6 @@ DONATE_TEXT = "⭐ <b>Поддержать проект</b>\n\nВыбери, н�
 
 def main_menu_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📚 История загрузок", callback_data="history")],
         [InlineKeyboardButton(text="🎚 Качество MP3", callback_data="quality")],
         [InlineKeyboardButton(
             text="Как пользоваться",
@@ -305,7 +304,7 @@ def main_menu_kb() -> InlineKeyboardMarkup:
             icon_custom_emoji_id="5467480195143310096",
         )],
         [InlineKeyboardButton(
-            text="Помощь",
+            text="У меня не работает",
             callback_data="help",
             icon_custom_emoji_id="5238025132177369293",
         )],
@@ -318,6 +317,12 @@ def main_menu_kb() -> InlineKeyboardMarkup:
 
 def back_kb(callback_data: str = "back") -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="◀️ Назад", callback_data=callback_data)]])
+
+def help_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📚 История загрузок", callback_data="history")],
+        [InlineKeyboardButton(text="◀️ Назад", callback_data="back")],
+    ])
 
 
 def add_platforms_kb() -> InlineKeyboardMarkup:
@@ -770,9 +775,9 @@ async def cb_howto(callback: CallbackQuery):
 @dp.callback_query(F.data == "help")
 async def cb_help(callback: CallbackQuery):
     try:
-        await callback.message.edit_text(HELP_TEXT, parse_mode="HTML", reply_markup=back_kb())
+        await callback.message.edit_text(HELP_TEXT, parse_mode="HTML", reply_markup=help_kb())
     except Exception:
-        await callback.message.answer(HELP_TEXT, parse_mode="HTML", reply_markup=back_kb())
+        await callback.message.answer(HELP_TEXT, parse_mode="HTML", reply_markup=help_kb())
     await callback.answer()
 
 @dp.callback_query(F.data == "donate")
@@ -927,14 +932,14 @@ async def cb_history(callback: CallbackQuery):
     rows = get_download_history(callback.from_user.id)
     if not rows:
         text = "📚 История загрузок пока пуста."
-        keyboard = back_kb()
+        keyboard = back_kb("help")
     else:
         text = "📚 <b>Последние загрузки</b>\nНажми на трек, чтобы скачать его снова."
         buttons = []
         for item_id, title, _url in rows:
             short_title = title if len(title) <= 38 else title[:35] + "…"
             buttons.append([InlineKeyboardButton(text=f"🔄 {short_title}", callback_data=f"redownload_{item_id}")])
-        buttons.append([InlineKeyboardButton(text="◀️ Назад", callback_data="back")])
+        buttons.append([InlineKeyboardButton(text="◀️ Назад", callback_data="help")])
         keyboard = InlineKeyboardMarkup(inline_keyboard=buttons)
     try:
         await callback.message.edit_text(text, parse_mode="HTML", reply_markup=keyboard)
